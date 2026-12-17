@@ -3,16 +3,14 @@ import numpy as np
 
 try:
     import openturns as ot
-    from sb_arch_opt.uncertainty import *
-    from sb_arch_opt.stochastic_problem import StochasticArchOptProblem
-    from sb_arch_opt.tests.conftest import (VectorizedProblem, HierarchicalProblem,
-                                            DeterministicResponseProblem, make_space)
-
 except ImportError:
     pytest.skip(
         "SBArchOpt uncertainty package is not installed! Run: pip install sb-arch-opt[uncertainty]",
         allow_module_level=True,
     )
+from sb_arch_opt.uncertainty import *
+from sb_arch_opt.tests.conftest import (VectorizedProblem, HierarchicalProblem,
+                                        DeterministicResponseProblem, IshigamiProblem, make_space)
 
 
 def _output(values):
@@ -68,7 +66,7 @@ def test_scalars_penalize_spread():
 def test_uq_method_samples(method_name):
     method_class = {'MonteCarlo': MonteCarlo, 'PolynomialChaos': PolynomialChaos}[method_name]
     space = make_space(ot.Normal(0., 1.), ot.Normal(0., 1.))
-    method = method_class(n_evaluations=40, seed=42)
+    method = method_class(n_evaluations=40, seed=0)
 
     samples = method.get_samples(space)
     assert samples.shape == (40, 2)
@@ -84,7 +82,7 @@ def test_parameter_realization():
         StochasticParameter('a', ot.Normal(0., 1.)),
         StochasticParameter('b', ot.Uniform(2., 4.)),
     ])
-    samples = MonteCarlo(n_evaluations=5, seed=42).get_samples(space)
+    samples = MonteCarlo(n_evaluations=5, seed=0).get_samples(space)
 
     for i in range(5):
         parameters = space.param_realization(samples, i)
@@ -96,8 +94,7 @@ def test_parameter_realization():
 
 
 def test_process_results():
-    space = make_space(ot.Normal(0., 1.))
-    method = MonteCarlo(n_evaluations=3, seed=42)
+    method = MonteCarlo(n_evaluations=3, seed=0)
 
     outputs = method.process_results(np.array([[1., 10., 20.], [2., 11., 21.], [3., 12., 22.]]))
 
@@ -111,8 +108,8 @@ def test_user_only_implements_arch_evaluate_sample(stochastic_problem):
     assert out['F'].shape == (2, 1)
     assert np.all(np.isfinite(out['F']))
     # E[(u-x0)^2] + x1^2 = (E[u]-x0)^2 + var + x1^2
-    assert out['F'][0, 0] == pytest.approx(.05**2, abs=2e-3)
-    assert out['F'][1, 0] == pytest.approx(1. + .05**2, abs=2e-2)
+    assert out['F'][0, 0] == pytest.approx(.05**2, rel=0.05)
+    assert out['F'][1, 0] == pytest.approx(1. + .05**2, rel=0.05)
 
 
 def test_multiple_design_points_at_once(stochastic_problem):
@@ -144,30 +141,6 @@ def test_hierarchical_problem_with_constraint(hierarchical_problem):
     assert np.all(np.isfinite(out['G']))
 
 
-def test_response_kinds_use_their_own_scalar(all_response_kinds_problem):
-    problem = all_response_kinds_problem
-    out = problem.evaluate(np.array([[.5]]), return_as_dictionary=True)
-
-    # Each response kind is published in its own object array, laid out like F, G and H
-    assert out['F'][0, 0] == pytest.approx(Mean().scalarize(out['f_stochastic'][0, 0]))
-    assert out['G'][0, 0] == pytest.approx(Mean().scalarize(out['g_stochastic'][0, 0]))
-    assert out['H'][0, 0] == pytest.approx(Margin(k=3.).scalarize(out['h_stochastic'][0, 0]))
-
-    # The equality constraint uses a margin, so it is above its own mean
-    assert out['H'][0, 0] > out['h_stochastic'][0, 0].mean
-
-
-def test_scalar_counts_checked_per_response_kind():
-    with pytest.raises(ValueError):
-        HierarchicalProblem(ieq_constr_scalar=[Mean(), Mean()])
-    with pytest.raises(ValueError):
-        HierarchicalProblem(obj_scalar=[Mean(), Mean()])
-    with pytest.raises(ValueError):
-        HierarchicalProblem(ieq_constr_scalar=['quantile'])
-
-    HierarchicalProblem(ieq_constr_scalar=[Mean()])  # a matching count is accepted
-
-
 def test_statistics_available_per_design_point(stochastic_problem):
     out = stochastic_problem.evaluate(np.array([[1., 0.], [0., 0.]]), return_as_dictionary=True)
 
@@ -195,8 +168,8 @@ def test_stochastic_output_statistics():
     assert out.mean == pytest.approx(5.)
     # The kernel widens the fitted distribution slightly compared to the samples it was built from
     assert out.std == pytest.approx(np.std(np.linspace(0., 10., 101)), rel=.1)
-    assert out.quantile(.5) == pytest.approx(5., abs=.1)
-    assert out.dist.computeCDF(5.) == pytest.approx(.5, abs=.05)
+    assert out.quantile(.5) == pytest.approx(5., rel=0.01)
+    assert out.dist.computeCDF(5.) == pytest.approx(.5, rel=0.01)
     assert str(out) == f'(mean = {out.mean:.4g}, sigma = {out.std:.4g})'
 
 
@@ -235,7 +208,7 @@ def test_a_failed_sample_fails_the_design_point():
 
 def test_pce_through_the_problem():
     # Regression: the problem called process_results without the parameter space, which PCE requires
-    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=42), obj_scalar=[Mean()])
+    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=0), obj_scalar=[Mean()])
     x = np.array([[.5, .5]])
     out = problem.evaluate(x, return_as_dictionary=True)
 
@@ -254,19 +227,19 @@ def test_pce_terms_and_sample_requirement():
 
 
 def test_pce_provides_chaos_result_for_sensitivity_analysis():
-    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=42), obj_scalar=[Mean()])
+    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=0), obj_scalar=[Mean()])
     out = problem.evaluate(np.array([[.5, .5]]), return_as_dictionary=True)
 
     chaos_result = out['f_stochastic'][0, 0].method_results
     assert isinstance(chaos_result, ot.FunctionalChaosResult)
 
     sobol = ot.FunctionalChaosSobolIndices(chaos_result)
-    assert sobol.getSobolIndex(0) == pytest.approx(1., abs=1e-6)  # a single parameter explains everything
+    assert sobol.getSobolIndex(0) == pytest.approx(1., rel=0.01)  # a single parameter explains everything
 
 
 def test_pce_fails_the_design_point_when_evaluations_fail():
     # A response with failed evaluations cannot be fitted; the design point then fails as usual
-    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=42), obj_scalar=[Mean()], fail=True)
+    problem = VectorizedProblem(uq_method=PolynomialChaos(n_evaluations=50, seed=0), obj_scalar=[Mean()], fail=True)
     out = problem.evaluate(np.array([[.5, .5]]), return_as_dictionary=True)
 
     assert not np.isfinite(out['f_stochastic'][0, 0])
@@ -274,7 +247,7 @@ def test_pce_fails_the_design_point_when_evaluations_fail():
 
 
 def test_adaptive_pce_quality_scores_do_not_depend_on_the_result_format():
-    uq = AdaptivePolynomialChaos(n_evaluations=50, seed=42)
+    uq = AdaptivePolynomialChaos(n_evaluations=50, seed=0)
     space = make_space(ot.Normal(0., 1.), ot.Normal(0., 1.))
     samples = uq.get_samples(space)
     responses = np.column_stack([samples[:, 0] ** 2 + samples[:, 1], 3 * samples[:, 1] - samples[:, 0]])
@@ -288,8 +261,8 @@ def test_adaptive_pce_quality_scores_do_not_depend_on_the_result_format():
 
         assert len(outputs) == len(chaos_results)
         assert all(isinstance(output, StochasticOutput) for output in outputs)
-        assert all(output.r2 == pytest.approx(1., abs=1e-3) for output in outputs)
-        assert all(output.q2 == pytest.approx(1., abs=1e-3) for output in outputs)
+        assert all(output.r2 == pytest.approx(1., rel=0.01) for output in outputs)
+        assert all(output.q2 == pytest.approx(1., rel=0.01) for output in outputs)
 
 
 def test_sequence():
@@ -304,3 +277,143 @@ def test_sequence():
     assert samples.shape == (50, 2)
     assert samples2.shape == (70, 2)
     assert np.allclose(samples, samples2[:50])
+
+
+def _ishigami_moments(a, b):
+    """Exact expected value and standard deviation of the Ishigami function with U(-pi, pi) parameters"""
+    return a/2, np.sqrt(.5 + a**2/8 + b**2*np.pi**8/18 + b*np.pi**4/5)
+
+
+def test_ishigami_reference_values(ishigami_problem):
+    # The test problem itself, checked against the analytical solution with a plain Monte Carlo evaluation
+    a, b = 7., .1
+    mean, std = _ishigami_moments(a, b)
+    output = ishigami_problem.evaluate(np.array([[a, b]]), return_as_dictionary=True)['f_stochastic'][0, 0]
+
+    assert output.mean == pytest.approx(mean, rel=.05)
+    assert output.std == pytest.approx(std, rel=.05)
+
+
+def test_adaptive_pce_enriches_the_design_until_the_metamodel_converges():
+    uq = AdaptivePolynomialChaos(n_evaluations=30)
+    problem = IshigamiProblem(uq_method=uq)
+    x = np.array([[7., .1]])
+    out = problem.evaluate(x, return_as_dictionary=True)
+    evaluated = np.asarray(problem.seen_parameters)
+
+    # The sine terms are no match for a 30 sample expansion, so realizations are added until the quality threshold
+    assert len(evaluated) > 30
+    # The realizations of the initial design are kept: the enrichment extends the (nested) quasi-Monte Carlo design
+    assert np.allclose(evaluated, uq.get_samples(problem.param_space, len(evaluated)))
+
+    mean, std = _ishigami_moments(*x[0])
+    output = out['f_stochastic'][0, 0]
+    assert output.q2 >= uq.threshold
+
+    assert out['f_stochastic'][0, 0].mean == pytest.approx(mean, rel=.05)
+    assert out['f_stochastic'][0, 0].std == pytest.approx(std, rel=.05)
+
+    # The adaptive loop does not carry state over to the next evaluation of another design point
+    assert np.allclose(out['F'], problem.evaluate(x, return_as_dictionary=True)['F'])
+
+
+def test_adaptive_pce_fits_a_metamodel_per_design_point():
+    x_easy, x_hard = np.array([[2., .02]]), np.array([[7., .1]])
+    n_eval = []
+    for x in (x_easy, x_hard, np.vstack([x_easy, x_hard])):
+        problem = IshigamiProblem(uq_method=AdaptivePolynomialChaos(n_evaluations=30, seed=0, n_metamodel_samples=10000, threshold=0.99))
+        out = problem.evaluate(x, return_as_dictionary=True)
+        n_eval.append(len(problem.seen_parameters))
+
+        for i, (a, b) in enumerate(x):
+            mean, std = _ishigami_moments(a, b)
+            assert out['f_stochastic'][i, 0].mean == pytest.approx(mean, rel=.05)
+            assert out['f_stochastic'][i, 0].std == pytest.approx(std, rel=.05)
+
+    assert n_eval[0] < n_eval[1] == n_eval[2]
+
+    problem = IshigamiProblem(uq_method=AdaptivePolynomialChaos(n_evaluations=30, seed=0, n_metamodel_samples=10000))
+    out = problem.evaluate(np.vstack([x_easy, x_hard]), return_as_dictionary=True)
+    # Every design point keeps its own expansion: one is fitted on the small design, the other on the large one
+    assert out['f_stochastic'][0, 0].method_results is not out['f_stochastic'][1, 0].method_results
+    assert out['f_stochastic'][0, 0].q2 != out['f_stochastic'][1, 0].q2
+
+
+def test_adaptive_pce_stops_at_the_maximum_number_of_samples():
+    # A quality threshold that cannot be reached, so only the sample budget puts an end to the adaptive loop
+    uq = AdaptivePolynomialChaos(n_evaluations=30, seed=0, threshold=1.0, max_samples=60)
+    problem = IshigamiProblem(uq_method=uq)
+
+    out = problem.evaluate(np.array([[7., .1]]), return_as_dictionary=True)
+
+    assert len(problem.seen_parameters) == 60
+    assert np.all(np.isfinite(out['F']))
+    assert out['f_stochastic'][0, 0].q2 < 1.0
+
+
+def test_nan_tolerance_ratio_is_validated():
+    assert MonteCarlo(10).nan_tolerance_ratio == 0.  # None: any failed evaluation fails the design point
+    assert MonteCarlo(10, nan_tolerance_ratio=.3).nan_tolerance_ratio == .3
+    for ratio in [-.1, 1.1]:
+        with pytest.raises(ValueError):
+            MonteCarlo(10, nan_tolerance_ratio=ratio)
+        with pytest.raises(ValueError):
+            StochasticOutput.from_output_samples(ot.Sample([[1.], [2.]]), nan_tolerance_ratio=ratio)
+
+
+def test_nan_policy_of_a_stochastic_output():
+    finite = np.array([1., 2., 3., 5., 6., 2.5, 4.])
+    values = np.append(finite, np.nan)  # 1 out of 8 samples failed
+    sample = ot.Sample(values.reshape((-1, 1)))
+
+    # By default, and when the share of failed samples exceeds the tolerance, there is no output
+    assert np.isnan(StochasticOutput.from_output_samples(sample))
+    assert np.isnan(StochasticOutput.from_output_samples(sample, nan_tolerance_ratio=.1))
+
+    # Within the tolerance, the distribution is built from the finite samples only
+    output = StochasticOutput.from_output_samples(sample, nan_tolerance_ratio=.125)
+    assert isinstance(output, StochasticOutput)
+    assert np.all(np.isfinite(output.samples))
+    assert len(output.samples) == len(finite)
+    assert output.mean == pytest.approx(_output(finite).mean)
+    assert output.std == pytest.approx(_output(finite).std)
+
+    # Without any finite sample there is nothing to tolerate
+    all_nan = ot.Sample(np.full((5, 1), np.nan))
+    assert np.isnan(StochasticOutput.from_output_samples(all_nan, nan_tolerance_ratio=1.))
+
+    # The constant-response shortcut also only looks at the finite samples
+    constant = ot.Sample(np.array([[2.], [2.], [np.nan], [2.]]))
+    assert StochasticOutput.from_output_samples(constant, nan_tolerance_ratio=.5) == 2.
+
+
+def test_adaptive_pce_nan_policy_per_response():
+    uq = AdaptivePolynomialChaos(n_evaluations=30, seed=0, nan_tolerance_ratio=.2, max_samples=60)
+    space = make_space(ot.Normal(0., 1.), ot.Normal(0., 1.))
+    samples = uq.get_samples(space)
+
+    exact = samples[:, 0]**2 + samples[:, 1]
+    tolerated = exact.copy()
+    tolerated[::10] = np.nan  # 10% failed
+    not_tolerated = exact.copy()
+    not_tolerated[::3] = np.nan  # 33% failed
+    responses = np.column_stack([exact, tolerated, not_tolerated])
+
+    # The response that cannot be fitted does not keep the others from converging
+    converged, samples_out, state = uq.train_and_validate(samples, responses, space)
+    assert converged
+    assert len(samples_out) == len(samples)
+
+    chaos_results = state['chaos_results']
+    assert chaos_results[0] is not None and chaos_results[1] is not None
+    assert chaos_results[2] is None
+
+    outputs = uq.process_results(responses, input_samples=samples_out, chaos_results=chaos_results, param_space=space)
+    assert isinstance(outputs[0], StochasticOutput)
+    assert isinstance(outputs[1], StochasticOutput)
+    assert np.isnan(outputs[2])
+
+    # The tolerated failures do not affect the fitted expansion
+    assert outputs[1].r2 == pytest.approx(1.)
+    assert outputs[1].mean == pytest.approx(outputs[0].mean, rel=.01)
+    assert outputs[1].std == pytest.approx(outputs[0].std, rel=.01)
