@@ -18,6 +18,9 @@ except ImportError:
     class StochasticArchOptProblem:
         pass
 
+    class StochasticParameterSpace:
+        pass
+
 
 def check_dependency():
     if not HAS_UNCERTAINTY:
@@ -117,7 +120,7 @@ def failing_problem():
     return DummyProblem(fail=True)
 
 
-def make_space(*distributions) -> 'StochasticParameterSpace':
+def make_space(*distributions) -> StochasticParameterSpace:
     return StochasticParameterSpace([StochasticParameter(f'u{i}', dist) for i, dist in enumerate(distributions)])
 
 
@@ -173,34 +176,11 @@ class HierarchicalProblem(StochasticArchOptProblem):
             g_out[i, 0] = mass - 3.5
 
 
-class AllResponseKindsProblem(StochasticArchOptProblem):
-    """One objective, one inequality and one equality constraint, each with its own scalar"""
-
-    def __init__(self, **kwargs):
-        check_dependency()
-        kwargs.setdefault('obj_scalar', [Mean()])
-        kwargs.setdefault('ieq_constr_scalar', [Mean()])
-        kwargs.setdefault('eq_constr_scalar', [Margin(k=3.)])
-        super().__init__([Real(bounds=(0., 1.))], param_space=make_space(ot.Normal(1., .2)),
-                         uq_method=MonteCarlo(200, seed=5),
-                         n_obj=1, n_ieq_constr=1, n_eq_constr=1, **kwargs)
-
-    def _is_conditionally_active(self):
-        return [False]
-
-    def _correct_x(self, x, is_active):
-        pass
-
-    def _arch_evaluate_sample(self, x, is_active, f_out, g_out, h_out, parameters, *args, **kwargs):
-        f_out[:, 0] = parameters[0] + x[:, 0]
-        g_out[:, 0] = parameters[0] - x[:, 0]
-        h_out[:, 0] = parameters[0] * x[:, 0]
-
-
 class DeterministicResponseProblem(StochasticArchOptProblem):
     """Two objectives, of which the second does not depend on the stochastic parameters at all"""
 
     def __init__(self, uq_method=None, **kwargs):
+        check_dependency()
         super().__init__([Real(bounds=(0., 1.))], param_space=make_space(ot.Normal(1., .2)),
                          uq_method=uq_method or MonteCarlo(50, seed=3), n_obj=2, **kwargs)
 
@@ -215,6 +195,30 @@ class DeterministicResponseProblem(StochasticArchOptProblem):
         f_out[:, 1] = 2. * x[:, 0]
 
 
+class IshigamiProblem(StochasticArchOptProblem):
+
+    def __init__(self, uq_method=None, obj_scalar=None, **kwargs):
+        check_dependency()
+        if obj_scalar is None:
+            obj_scalar = [Mean()]
+        super().__init__([Real(bounds=(0., 10.)), Real(bounds=(0., .2))],
+                         param_space=make_space(*[ot.Uniform(-np.pi, np.pi)]*3),
+                         uq_method=uq_method or MonteCarlo(500, seed=42),
+                         n_obj=1, n_ieq_constr=0, obj_scalar=obj_scalar, **kwargs)
+        self.seen_parameters = []
+
+    def _is_conditionally_active(self):
+        return [False, False]
+
+    def _correct_x(self, x, is_active):
+        pass
+
+    def _arch_evaluate_sample(self, x, is_active, f_out, g_out, h_out, parameters, *args, **kwargs):
+        self.seen_parameters.append(np.asarray(parameters).copy())
+        u1, u2, u3 = parameters
+        f_out[:, 0] = np.sin(u1) + x[:, 0] * np.sin(u2)**2 + x[:, 1] * u3**4 * np.sin(u1)
+
+
 @pytest.fixture
 def stochastic_problem():
     return VectorizedProblem()
@@ -226,13 +230,13 @@ def hierarchical_problem():
 
 
 @pytest.fixture
-def all_response_kinds_problem():
-    return AllResponseKindsProblem()
+def deterministic_response_problem():
+    return DeterministicResponseProblem()
 
 
 @pytest.fixture
-def deterministic_response_problem():
-    return DeterministicResponseProblem()
+def ishigami_problem():
+    return IshigamiProblem()
 
 
 def pytest_sessionstart(session):

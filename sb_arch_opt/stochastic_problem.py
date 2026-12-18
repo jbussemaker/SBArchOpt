@@ -55,9 +55,9 @@ class StochasticArchOptProblem(ArchOptProblemBase):
     - `param_space`: a `StochasticParameterSpace`, the joint distribution of the uncertain parameters. These are
      quantities that influence the evaluation but are not chosen by the optimizer, so they are NOT design
      variables.
-    - `uq_method`: a `UQMethod` (`MonteCarlo`, `PolynomialChaos`) that decides which realizations to evaluate and
-     how to turn the responses into statistics. It is given a budget of `n_evaluations` expensive evaluations per
-     design point.
+    - `uq_method`: a `UQMethod` (`MonteCarlo`, `PolynomialChaos`, `AdaptivePolynomialChaos`) that decides which
+     realizations to evaluate and how to turn the responses into statistics. It is given a budget of `n_evaluations`
+     expensive evaluations per design point, unless it determines the size of the design itself.
     - a `Scalarization` per response, below.
 
     Requires specifying a type of optimization problem for each objective and constraint by providing a child
@@ -76,9 +76,6 @@ class StochasticArchOptProblem(ArchOptProblemBase):
     Implement `_arch_evaluate_sample`: it is called once per realization. All design points in a batch see the same
     realizations (common random numbers), so they stay comparable to each other and to a surrogate fitted through
     them.
-
-    A failed evaluation (NaN) in any realization fails the whole design point: `scalarize` returns NaN,
-    which is how SBArchOpt treats hidden-constraint violations elsewhere.
 
     After each evaluation the fitted response distributions are stored in the pymoo output dictionary as
     `StochasticOutput` objects, in `out['f_stochastic']`, `out['g_stochastic']` and `out['h_stochastic'].
@@ -129,10 +126,12 @@ class StochasticArchOptProblem(ArchOptProblemBase):
         return list(scalars)
 
     def _print_extra_stats(self):
+        n_eval = self.uq_method.n_evaluations if self.uq_method.n_evaluations is not None else 'adaptive'
         print(f'stochastic           : True')
         print(f'n_stochastic_params  : {self.param_space.n_parameters}')
         print(f'uq_method            : {self.uq_method}')
-        print(f'n_uq_samples         : {self.uq_method.n_evaluations}')
+        print(f'n_uq_samples         : {n_eval}')
+        print(f'nan_tolerance_ratio  : {self.uq_method.nan_tolerance_ratio}')
         print(f'obj_scalarize        : {self.obj_scalar}')
         print(f'ieq_constr_scalarize : {self.ieq_constr_scalar}')
         print(f'eq_constr_scalarize  : {self.eq_constr_scalar}')
@@ -161,22 +160,41 @@ class StochasticArchOptProblem(ArchOptProblemBase):
         if not self.design_space.is_explicit():
             self._correct_x_impute(x, is_active_out)
 
-        # Get samples and include deterministic parameter values for evaluation
-        samples = self.uq_method.get_samples(self.param_space)
+        # Get samples: an adaptive method determines the size of its own initial design
+        n_evaluations = self.uq_method.n_adaptive_samples(self.param_space) if self.uq_method.n_evaluations is None else None
+        samples = self.uq_method.get_samples(self.param_space, n_evaluations=n_evaluations)
 
-        n_x, n_s = x.shape[0], samples.shape[0]
+        n_x = x.shape[0]
+        f_s = np.zeros((n_x, samples.shape[0], self.n_obj))*np.nan
+        g_s = np.zeros((n_x, samples.shape[0], self.n_ieq_constr))*np.nan
+        h_s = np.zeros((n_x, samples.shape[0], self.n_eq_constr))*np.nan
 
-        f_s = np.zeros((n_x, n_s, self.n_obj))*np.nan
-        g_s = np.zeros((n_x, n_s, self.n_ieq_constr))*np.nan
-        h_s = np.zeros((n_x, n_s, self.n_eq_constr))*np.nan
+        # An adaptive method fits a metamodel per design point
+        states = [dict() for _ in range(n_x)]
+
+        iteration = 0
+        is_completed = False
 
         # Evaluate all design vectors for each realization of the uncertain parameters
-        for i in range(n_s):
-            self._arch_evaluate_sample(x, is_active_out, f_s[:, i, :], g_s[:, i, :], h_s[:, i, :], samples[i, :],*args, **kwargs)
+        while not is_completed:
+            self._arch_evaluate_sample(x, is_active_out, f_s[:, iteration, :], g_s[:, iteration, :],
+                                       h_s[:, iteration, :], samples[iteration, :], *args, **kwargs)
+            iteration += 1
+
+            is_completed = iteration == samples.shape[0]
+            if is_completed and self.uq_method.adaptive_uq_method:
+                is_completed, samples, states = self._train_and_validate(f_s, g_s, h_s, samples, states)
+                if not is_completed:
+                    # Enrich existing evaluation arrays
+                    n_add = samples.shape[0] - f_s.shape[1]
+                    f_s = self._add_sample_rows(f_s, n_add)
+                    g_s = self._add_sample_rows(g_s, n_add)
+                    h_s = self._add_sample_rows(h_s, n_add)
 
         # Evaluate the stochastic result for all the evaluated design vectors and samples
         for x_i in range(n_x):
-            outputs = self.uq_method.process_results(np.concatenate([f_s[x_i], g_s[x_i], h_s[x_i]], axis=1), self.param_space)
+            outputs = self.uq_method.process_results(np.concatenate([f_s[x_i], g_s[x_i], h_s[x_i]], axis=1),
+                                                     input_samples=samples, param_space=self.param_space, **states[x_i])
 
             # Reduce the sampled responses of each design point to the values the optimizer sees
             n_f, n_g = self.n_obj, self.n_ieq_constr
@@ -192,6 +210,29 @@ class StochasticArchOptProblem(ArchOptProblemBase):
                 h_stoch_out[x_i, h_i] = output
                 eq_constr_scalar = self.eq_constr_scalar[h_i]
                 h_out[x_i, h_i] = eq_constr_scalar.scalarize(output) if not isinstance(output, float) else output
+
+    def _train_and_validate(self, f_s: np.ndarray, g_s: np.ndarray, h_s: np.ndarray, samples: np.ndarray,
+                            states: List[dict]) -> tuple[bool, np.ndarray, List[dict]]:
+        """
+        Train and validate the metamodels of an adaptive UQ method for every design point of the batch.
+        """
+        is_completed = True
+        design = samples
+        for x_i, state in enumerate(states):
+            responses = np.concatenate([f_s[x_i], g_s[x_i], h_s[x_i]], axis=1)
+            converged, design, state = self.uq_method.train_and_validate(
+                samples, responses, self.param_space, **state)
+            states[x_i] = state
+            is_completed = is_completed and converged
+
+        return is_completed, np.asarray(design), states
+
+    @staticmethod
+    def _add_sample_rows(outputs: np.ndarray, n_add: int) -> np.ndarray:
+        if n_add <= 0:
+            raise RuntimeError("Uneven number of enriched samples: {}".format(n_add))
+        n_x, _, n_responses = outputs.shape
+        return np.concatenate([outputs, np.zeros((n_x, n_add, n_responses))*np.nan], axis=1)
 
     def _arch_evaluate_sample(self, x: np.ndarray, is_active: np.ndarray, f_out: np.ndarray, g_out: np.ndarray,
                               h_out: np.ndarray, parameters: np.ndarray, *args, **kwargs):
