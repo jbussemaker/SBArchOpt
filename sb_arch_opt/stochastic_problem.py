@@ -181,7 +181,7 @@ class StochasticArchOptProblem(ArchOptProblemBase):
                                        h_s[:, iteration, :], samples[iteration, :], *args, **kwargs)
             iteration += 1
 
-            is_completed = iteration >= samples.shape[0]
+            is_completed = iteration == samples.shape[0]
             if is_completed and self.uq_method.adaptive_uq_method:
                 is_completed, samples, states = self._train_and_validate(f_s, g_s, h_s, samples, states)
                 if not is_completed:
