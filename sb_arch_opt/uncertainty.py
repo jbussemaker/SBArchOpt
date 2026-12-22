@@ -425,7 +425,7 @@ class UQMethod:
     def train_and_validate(self, samples: Union[np.ndarray, ot.Sample], outputs: Union[np.ndarray, ot.Sample],
                            param_space: StochasticParameterSpace,
                            *args, **kwargs
-                           ) -> tuple[bool, Union[ot.Sample, np.ndarray], dict[str, Any]]:
+                           ) -> tuple[bool, np.ndarray, dict[str, Any]]:
         """
         Adaptive training and validation used for AdaptiveUQMethod
         """
@@ -681,7 +681,7 @@ class AdaptivePolynomialChaos(AdaptiveUQMethod):
                            degrees: Optional[np.ndarray] = None, r2_array: Optional[np.ndarray] = None,
                            chaos_results: Optional[List[Optional[ot.FunctionalChaosResult]]] = None,
                            qs: Optional[np.ndarray] = None, **kwargs
-                           ) -> tuple[bool, Union[ot.Sample, np.ndarray], dict[str, Any]]:
+                           ) -> tuple[bool, np.ndarray, dict[str, Any]]:
         x_train = ot.Sample(np.asarray(samples))
         y_train = ot.Sample(np.asarray(outputs).reshape(len(outputs), -1))
         n_obj = y_train.getDimension()
