@@ -39,14 +39,6 @@ arch_sbo = [
 uncertainty = [  # Stochastic (robust) problems: sb_arch_opt.uncertainty, sb_arch_opt.stochastic_problem
     "openturns",
 ]
-ota = [
-    "open_turb_arch @ git+https://github.com/jbussemaker/OpenTurbofanArchitecting@pymoo_optional",
-    "scikit-learn",
-    "joblib",
-]
-assignment = [
-    "assign_enc @ git+https://github.com/jbussemaker/AssignmentEncoding",
-]
 botorch = [
     "ax-platform",
     "botorch",
